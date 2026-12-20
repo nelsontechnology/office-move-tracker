@@ -92,7 +92,7 @@ function cleanQuote(q = {}) {
 function cleanPlan(p = {}) {
   return {
     teardownMinutes: num(p.teardownMinutes, 5),
-    setupMinutes: num(p.setupMinutes, 9),
+    setupMinutes: num(p.setupMinutes, 10),
     teardownHours: num(p.teardownHours),
     setupHours: num(p.setupHours),
     efficiency: Math.min(1, Math.max(0.1, num(p.efficiency, 1))),
