@@ -122,7 +122,7 @@ async function viewJobs() {
 // ---------- job editor ----------
 const blankJob = () => ({
   name: '', client_name: '', contract_type: 'direct', site_from: '', site_to: '', start_date: '', total_days: 2, status: 'quote', notes: '',
-  plan: { teardownMinutes: 15, setupMinutes: 25, teardownHours: 0, setupHours: 0, efficiency: 0.85 },
+  plan: { teardownMinutes: 5.2, setupMinutes: 9, teardownHours: 0, setupHours: 0, efficiency: 1, plannedCrew: 0, crewShare: 0.5 },
   quote: { locations: { count: 0, rate: 65 }, addOns: [], travel: [], lodging: { rooms: 0, nights: 0, rate: 200 }, perDiem: { people: 0, days: 0, rate: 25 } },
   crew: [], expenses: [],
 });
@@ -188,8 +188,9 @@ async function viewJob(id) {
   </div>
 
   <div class="card"><h2>Staffing plan</h2>
-    <p class="muted">How long one tech takes per workstation, and how many hours you have for each phase. Gives the minimum crew.</p>
+    <p class="muted">Minutes one tech takes per workstation (from past jobs), and the hours you have for each phase. Gives the minimum crew, and how long it takes with the crew size you plan to bring.</p>
     <div class="grid">
+      <div><label>Planned crew size</label><input data-p="plannedCrew" type="number" step="1" inputmode="numeric" value="${job.plan.plannedCrew || ''}" placeholder="0"></div>
       <div><label>Tear down: minutes each</label><input data-p="teardownMinutes" type="number" step="any" inputmode="decimal" value="${job.plan.teardownMinutes}"></div>
       <div><label>Tear down window (hours)</label><input data-p="teardownHours" type="number" step="any" inputmode="decimal" value="${job.plan.teardownHours}"></div>
       <div><label>Set up: minutes each</label><input data-p="setupMinutes" type="number" step="any" inputmode="decimal" value="${job.plan.setupMinutes}"></div>
@@ -201,11 +202,13 @@ async function viewJob(id) {
 
   <div class="card"><h2>Crew</h2>
     <p class="muted">Weight is 1 for a full tech, 0.75 for a scribe. Days is how many of the job's days they worked.</p>
+    <div class="grid" style="margin-bottom:8px"><div><label>Crew share of the split (%)</label><input data-p="crewShare" data-pct type="number" step="1" inputmode="numeric" value="${Math.round(job.plan.crewShare * 100)}"></div></div>
+    <div id="crewcheck"></div>
     <table class="rows" id="crew"><thead><tr><th>Name</th><th>Weight</th><th>Days</th><th class="num">Pay</th><th></th></tr></thead><tbody>${rowsHtml(job.crew, crewCols)}</tbody></table>
     <div class="row-actions"><button type="button" class="secondary" data-add="crew">Add a person</button></div>
   </div>
 
-  <div class="card"><h2>Our expenses <span class="muted" style="font-weight:400">(come out of profit, not crew pay)</span></h2>
+  <div class="card"><h2>Actual expenses <span class="muted" style="font-weight:400">(paid from the quoted expense money and company share, never from crew pay)</span></h2>
     <table class="rows" id="expenses"><thead><tr><th>Category</th><th>Description</th><th>Amount ($)</th><th></th></tr></thead><tbody>${rowsHtml(job.expenses, expCols)}</tbody></table>
     <div class="row-actions"><button type="button" class="secondary" data-add="expenses">Add an expense</button></div>
   </div>
@@ -264,18 +267,23 @@ async function viewJob(id) {
     const st = minCrew({ ...d.plan, setups: d.quote.locations.count });
     const crewCount = crew.length;
     const hrs = (x) => `${Math.round(x * 10) / 10} h of work`;
+    const dur = (x) => (x == null ? '' : `<br><span class="muted">${Math.round(x * 10) / 10} h with ${st.plannedCrew}</span>`);
+    const planned = st.plannedCrew;
+    document.getElementById('crewcheck').innerHTML = planned && crewCount !== planned
+      ? `<p class="err">Planned crew is ${planned}; ${crewCount} ${crewCount === 1 ? 'person is' : 'people are'} listed.</p>`
+      : planned ? `<p class="muted">Crew list matches the planned ${planned}.</p>` : '';
     document.getElementById('staffing').innerHTML = !d.quote.locations.count
       ? '<p class="muted">Enter the number of setups to see the minimum crew.</p>'
       : st.crew == null
-        ? `<p class="muted">Tear down is ${hrs(st.teardown.workHours)} and set up is ${hrs(st.setup.workHours)}. Enter both time windows to get the minimum crew.</p>`
+        ? `<p class="muted">Tear down is ${hrs(st.teardown.workHours)} and set up is ${hrs(st.setup.workHours)}. Enter both time windows to get the minimum crew.${st.teardown.estHours ? ` With ${planned} people: tear down about ${Math.round(st.teardown.estHours * 10) / 10} h, set up about ${Math.round(st.setup.estHours * 10) / 10} h.` : ''}</p>`
         : `<div class="kpis"><div class="kpi"><span class="muted">Minimum crew</span><b>${st.crew}</b></div>
-           <div class="kpi"><span class="muted">Tear down</span><b>${st.teardown.crew} people</b><span class="muted">${hrs(st.teardown.workHours)}</span></div>
-           <div class="kpi"><span class="muted">Set up</span><b>${st.setup.crew} people</b><span class="muted">${hrs(st.setup.workHours)}</span></div></div>
-           ${crewCount && crewCount < st.crew ? `<p class="err">Crew list has ${crewCount}; this plan needs at least ${st.crew}.</p>` : ''}
+           <div class="kpi"><span class="muted">Tear down</span><b>${st.teardown.crew} people</b><span class="muted">${hrs(st.teardown.workHours)}</span>${dur(st.teardown.estHours)}</div>
+           <div class="kpi"><span class="muted">Set up</span><b>${st.setup.crew} people</b><span class="muted">${hrs(st.setup.workHours)}</span>${dur(st.setup.estHours)}</div></div>
+           ${planned && planned < st.crew ? `<p class="err">Planned crew of ${planned} is below the minimum of ${st.crew}.</p>` : ''}
            ${d.quote.perDiem.people && d.quote.perDiem.people < st.crew ? `<p class="err">Per diem is priced for ${d.quote.perDiem.people} people; the plan needs ${st.crew}.</p>` : ''}`;
     let p = null;
     let perr = '';
-    try { p = payout(qq.total, crew, d.expenses, { totalDays: d.total_days }); } catch (e) { perr = e.message; }
+    try { p = payout(qq, crew, d.expenses, { totalDays: d.total_days, crewShare: d.plan.crewShare }); } catch (e) { perr = e.message; }
     document.querySelectorAll('#crew tbody tr').forEach((tr) => {
       const name = tr.querySelector('[data-k=name]').value.trim();
       const person = p && p.people.find((x) => x.name === name);
@@ -284,9 +292,12 @@ async function viewJob(id) {
     out.innerHTML = `
       <div class="kpis">
         <div class="kpi"><span class="muted">Client total</span><b>${money(qq.total)}</b></div>
-        <div class="kpi"><span class="muted">Crew pool (50%)</span><b>${money(p ? p.pool : qq.total / 2)}</b></div>
-        <div class="kpi"><span class="muted">Our expenses</span><b>${money(p ? p.expenseTotal : 0)}</b></div>
-        <div class="kpi"><span class="muted">Net profit</span><b>${money(p ? p.netProfit : qq.total / 2)}</b></div>
+        <div class="kpi"><span class="muted">Quoted expenses (not split)</span><b>${money(p ? p.passThrough : 0)}</b><span class="muted">travel, lodging, per diem</span></div>
+        <div class="kpi"><span class="muted">Split base</span><b>${money(p ? p.splitBase : qq.total)}</b></div>
+        <div class="kpi"><span class="muted">Crew pool (${p ? Math.round(p.crewShare * 100) : 50}%)</span><b>${money(p ? p.pool : 0)}</b></div>
+        <div class="kpi"><span class="muted">Company share</span><b>${money(p ? p.companyShare : 0)}</b></div>
+        <div class="kpi"><span class="muted">Actual expenses vs quoted</span><b>${money(p ? p.expenseTotal : 0)}</b><span class="muted">${p ? (p.expenseMargin >= 0 ? `${money(p.expenseMargin)} under` : `${money(-p.expenseMargin)} over`) : ''}</span></div>
+        <div class="kpi"><span class="muted">Net to company</span><b>${money(p ? p.netProfit : 0)}</b></div>
       </div>
       ${perr ? `<p class="err">${esc(perr)}</p>` : ''}
       <table><thead><tr><th>Client line</th><th class="num">Qty</th><th class="num">Unit</th><th class="num">Amount</th></tr></thead><tbody>

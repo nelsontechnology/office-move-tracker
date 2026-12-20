@@ -36,19 +36,26 @@ export function quote(job) {
   return { lines, total };
 }
 
+// Quote lines that are pass-through costs: they cover our expenses and are not split.
+export const PASS_THROUGH = ['travel', 'lodging', 'perDiem'];
+
 /**
- * Internal split. crew = [{ name, weight, days }], expenses = [{ category, amount }].
- * Pool = half of client total. Units = weight x days. Pay = pool x units / total units.
- * Expenses come out of the company half only.
+ * Internal split. q = quote() result, crew = [{ name, weight, days }],
+ * expenses = actual spend [{ category, amount }].
+ * Split base = client total minus the quoted pass-through costs (travel, lodging, per diem).
+ * Pool = split base x crewShare (default 50%). Units = weight x days. Pay = pool x units / total units.
+ * Company keeps the rest of the split base, plus the quoted pass-through money, minus actual expenses.
  */
-export function payout(clientTotal, crew, expenses = [], { totalDays } = {}) {
+export function payout(q, crew, expenses = [], { totalDays, crewShare = 0.5 } = {}) {
+  if (!(crewShare >= 0 && crewShare <= 1)) throw new Error('Crew share must be between 0% and 100%');
   for (const c of crew) {
     if (!(c.weight >= 0 && c.weight <= 1)) throw new Error(`Weight for ${c.name} must be between 0 and 1`);
     if (!(c.days >= 0)) throw new Error(`Days for ${c.name} must be 0 or more`);
     if (totalDays != null && c.days > totalDays) throw new Error(`${c.name} cannot work more than ${totalDays} days`);
   }
-  const pool = clientTotal / 2;
-  const companyGross = clientTotal - pool;
+  const passThrough = q.lines.filter((l) => PASS_THROUGH.includes(l.type)).reduce((s, l) => s + l.amount, 0);
+  const splitBase = q.total - passThrough;
+  const pool = splitBase * crewShare;
   const totalUnits = crew.reduce((s, c) => s + c.weight * c.days, 0);
   const perUnit = totalUnits > 0 ? pool / totalUnits : 0;
   const people = crew.map((c) => {
@@ -58,17 +65,21 @@ export function payout(clientTotal, crew, expenses = [], { totalDays } = {}) {
   const paidOut = round2(people.reduce((s, x) => s + x.pay, 0));
   const expenseTotal = round2(expenses.reduce((s, e) => s + e.amount, 0));
   // Rounding difference (a few cents either way) is absorbed by the company side.
-  const rounding = round2(pool - paidOut);
+  const companyShare = round2(splitBase - paidOut);
   return {
-    clientTotal: round2(clientTotal),
+    clientTotal: round2(q.total),
+    passThrough: round2(passThrough),
+    splitBase: round2(splitBase),
+    crewShare,
     pool: round2(pool),
     totalUnits,
     perUnit: round2(perUnit),
     people,
     paidOut,
-    companyGross: round2(companyGross + rounding),
+    companyShare,
     expenseTotal,
-    netProfit: round2(companyGross + rounding - expenseTotal),
+    expenseMargin: round2(passThrough - expenseTotal),
+    netProfit: round2(companyShare + passThrough - expenseTotal),
   };
 }
 
@@ -80,13 +91,14 @@ export function payout(clientTotal, crew, expenses = [], { totalDays } = {}) {
  *   setupMinutes,      // minutes for one tech to set up one workstation
  *   teardownHours,     // hours available for tear down (the window, e.g. Friday 5 PM to 9 PM = 4)
  *   setupHours,        // hours available for set up
- *   efficiency,        // share of the window spent working, 0-1 (walking, breaks, issues). Default 0.85
+ *   efficiency,        // share of the window spent working, 0-1. Default 1 (measured times already include walking)
+ *   plannedCrew,       // optional: crew size we intend to bring; gives estimated hours per phase
  * }
  * Each phase needs ceil(work minutes / usable minutes per person). Crew = the larger phase.
  */
 export function minCrew(plan = {}) {
   const setups = Number(plan.setups) || 0;
-  const eff = plan.efficiency > 0 && plan.efficiency <= 1 ? Number(plan.efficiency) : 0.85;
+  const eff = plan.efficiency > 0 && plan.efficiency <= 1 ? Number(plan.efficiency) : 1;
   const phase = (minutesEach, hours) => {
     const work = setups * (Number(minutesEach) || 0);
     const usable = (Number(hours) || 0) * 60 * eff;
@@ -97,5 +109,10 @@ export function minCrew(plan = {}) {
   const teardown = phase(plan.teardownMinutes, plan.teardownHours);
   const setup = phase(plan.setupMinutes, plan.setupHours);
   const crew = teardown.crew == null || setup.crew == null ? null : Math.max(teardown.crew, setup.crew);
-  return { efficiency: eff, teardown, setup, crew };
+  // With a planned crew size, how long each phase should take.
+  const planned = Number(plan.plannedCrew) || 0;
+  const est = (workHours) => (planned && workHours ? workHours / (planned * eff) : null);
+  teardown.estHours = est(teardown.workHours);
+  setup.estHours = est(setup.workHours);
+  return { efficiency: eff, teardown, setup, crew, plannedCrew: planned };
 }

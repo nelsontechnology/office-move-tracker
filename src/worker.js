@@ -91,11 +91,13 @@ function cleanQuote(q = {}) {
 
 function cleanPlan(p = {}) {
   return {
-    teardownMinutes: num(p.teardownMinutes, 15),
-    setupMinutes: num(p.setupMinutes, 25),
+    teardownMinutes: num(p.teardownMinutes, 5.2),
+    setupMinutes: num(p.setupMinutes, 9),
     teardownHours: num(p.teardownHours),
     setupHours: num(p.setupHours),
-    efficiency: Math.min(1, Math.max(0.1, num(p.efficiency, 0.85))),
+    efficiency: Math.min(1, Math.max(0.1, num(p.efficiency, 1))),
+    plannedCrew: Math.max(0, Math.round(num(p.plannedCrew))),
+    crewShare: Math.min(1, Math.max(0, num(p.crewShare, 0.5))),
   };
 }
 
@@ -108,14 +110,17 @@ const FIELD_LABELS = {
   'quote.perDiem.people': 'Per diem people', 'quote.perDiem.days': 'Per diem days', 'quote.perDiem.rate': 'Per diem rate',
   'plan.teardownMinutes': 'Tear down minutes each', 'plan.setupMinutes': 'Set up minutes each',
   'plan.teardownHours': 'Tear down window (h)', 'plan.setupHours': 'Set up window (h)', 'plan.efficiency': 'Efficiency',
+  'plan.plannedCrew': 'Planned crew size', 'plan.crewShare': 'Crew share',
 };
 const listText = (items, fmt) => items.map(fmt).join('; ') || 'none';
 function diffJobs(before, after) {
   const out = [];
   const get = (o, path) => path.split('.').reduce((v, k) => (v == null ? v : v[k]), o);
   for (const [path, label] of Object.entries(FIELD_LABELS)) {
-    const a = get(before, path) ?? '';
-    const b = get(after, path) ?? '';
+    const pct = path === 'plan.efficiency' || path === 'plan.crewShare';
+    const show = (v) => (pct && v !== '' ? `${Math.round(Number(v) * 100)}%` : v);
+    const a = show(get(before, path) ?? '');
+    const b = show(get(after, path) ?? '');
     if (String(a) !== String(b)) out.push({ field: label, from: path === 'notes' ? '(edited)' : String(a), to: path === 'notes' ? '' : String(b) });
   }
   const lists = [
@@ -147,7 +152,7 @@ async function loadJob(env, id) {
   let pay = null;
   let payError = null;
   try {
-    pay = payout(qq.total, crew, expenses, { totalDays: job.total_days });
+    pay = payout(qq, crew, expenses, { totalDays: job.total_days, crewShare: plan.crewShare });
   } catch (e) {
     payError = e.message;
   }
