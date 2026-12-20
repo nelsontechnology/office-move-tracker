@@ -122,7 +122,7 @@ async function viewJobs() {
 // ---------- job editor ----------
 const blankJob = () => ({
   name: '', client_name: '', contract_type: 'direct', site_from: '', site_to: '', start_date: '', total_days: 2, status: 'quote', notes: '',
-  plan: { teardownMinutes: 5.2, setupMinutes: 9, teardownHours: 0, setupHours: 0, efficiency: 1, plannedCrew: 0, crewShare: 0.5 },
+  plan: { teardownMinutes: 5, setupMinutes: 9, teardownHours: 0, setupHours: 0, efficiency: 1, plannedCrew: 0, crewShare: 0.5 },
   quote: { locations: { count: 0, rate: 65 }, addOns: [], travel: [], lodging: { rooms: 0, nights: 0, rate: 200 }, perDiem: { people: 0, days: 0, rate: 25 } },
   crew: [], expenses: [],
 });
