@@ -1,0 +1,12 @@
+{
+  "name": "office-move-tracker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test test/*.test.js",
+    "dev": "wrangler dev",
+    "migrate:local": "wrangler d1 migrations apply teamtech-moves --local"
+  },
+  "devDependencies": { "wrangler": "^4.0.0" }
+}

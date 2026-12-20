@@ -1,0 +1,18 @@
+name = "teamtech-moves"
+main = "dist/src/worker.js"
+compatibility_date = "2026-12-01"
+account_id = "4ed09e88b9c4f57fe9b0b18a70ebd013"
+
+rules = [{ type = "Text", globs = ["**/*.txt", "**/*.html"], fallthrough = false }]
+
+[build]
+command = "node scripts/build.mjs"
+
+[vars]
+APP_DOMAIN = "teamtech.solutions"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "teamtech-moves"
+database_id = "8a2fcc96-420d-486f-bb98-21b944761f91"
+migrations_dir = "migrations"
