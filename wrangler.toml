@@ -5,6 +5,11 @@ account_id = "4ed09e88b9c4f57fe9b0b18a70ebd013"
 
 rules = [{ type = "Text", globs = ["**/*.txt", "**/*.html"], fallthrough = false }]
 
+routes = [
+  { pattern = "teamtech.solutions", custom_domain = true },
+  { pattern = "www.teamtech.solutions", custom_domain = true },
+]
+
 [build]
 command = "node scripts/build.mjs"
 
