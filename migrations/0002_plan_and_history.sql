@@ -1,0 +1,10 @@
+ALTER TABLE jobs ADD COLUMN plan_json TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE jobs ADD COLUMN updated_by TEXT NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS job_changes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+  user_name TEXT NOT NULL,
+  changed_at TEXT NOT NULL DEFAULT (datetime('now')),
+  changes_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS changes_job ON job_changes(job_id, id);

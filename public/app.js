@@ -1,4 +1,4 @@
-import { quote, payout } from '/money.js';
+import { quote, payout, minCrew } from '/money.js';
 
 const app = document.getElementById('app');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -122,6 +122,7 @@ async function viewJobs() {
 // ---------- job editor ----------
 const blankJob = () => ({
   name: '', client_name: '', contract_type: 'direct', site_from: '', site_to: '', start_date: '', total_days: 2, status: 'quote', notes: '',
+  plan: { teardownMinutes: 15, setupMinutes: 25, teardownHours: 0, setupHours: 0, efficiency: 0.85 },
   quote: { locations: { count: 0, rate: 65 }, addOns: [], travel: [], lodging: { rooms: 0, nights: 0, rate: 200 }, perDiem: { people: 0, days: 0, rate: 25 } },
   crew: [], expenses: [],
 });
@@ -169,8 +170,8 @@ async function viewJob(id) {
 
   <div class="card"><h2>Client pricing</h2>
     <div class="grid">
-      <div><label>Locations</label><input data-q="locations.count" type="number" inputmode="numeric" value="${q.locations.count}"></div>
-      <div><label>Rate per location ($)</label><input data-q="locations.rate" type="number" step="any" inputmode="decimal" value="${q.locations.rate}"></div>
+      <div><label>Setups (1 tear down + 1 set up)</label><input data-q="locations.count" type="number" inputmode="numeric" value="${q.locations.count}"></div>
+      <div><label>Rate per setup ($)</label><input data-q="locations.rate" type="number" step="any" inputmode="decimal" value="${q.locations.rate}"></div>
       <div><label>Hotel rooms</label><input data-q="lodging.rooms" type="number" inputmode="numeric" value="${q.lodging.rooms}"></div>
       <div><label>Nights</label><input data-q="lodging.nights" type="number" inputmode="numeric" value="${q.lodging.nights}"></div>
       <div><label>Rate per room-night ($)</label><input data-q="lodging.rate" type="number" step="any" inputmode="decimal" value="${q.lodging.rate}"></div>
@@ -186,6 +187,18 @@ async function viewJob(id) {
     <div class="row-actions"><button type="button" class="secondary" data-add="travel">Add travel</button></div>
   </div>
 
+  <div class="card"><h2>Staffing plan</h2>
+    <p class="muted">How long one tech takes per workstation, and how many hours you have for each phase. Gives the minimum crew.</p>
+    <div class="grid">
+      <div><label>Tear down: minutes each</label><input data-p="teardownMinutes" type="number" step="any" inputmode="decimal" value="${job.plan.teardownMinutes}"></div>
+      <div><label>Tear down window (hours)</label><input data-p="teardownHours" type="number" step="any" inputmode="decimal" value="${job.plan.teardownHours}"></div>
+      <div><label>Set up: minutes each</label><input data-p="setupMinutes" type="number" step="any" inputmode="decimal" value="${job.plan.setupMinutes}"></div>
+      <div><label>Set up window (hours)</label><input data-p="setupHours" type="number" step="any" inputmode="decimal" value="${job.plan.setupHours}"></div>
+      <div><label>Efficiency (%)</label><input data-p="efficiency" data-pct type="number" step="1" inputmode="numeric" value="${Math.round(job.plan.efficiency * 100)}"></div>
+    </div>
+    <div id="staffing" style="margin-top:12px"></div>
+  </div>
+
   <div class="card"><h2>Crew</h2>
     <p class="muted">Weight is 1 for a full tech, 0.75 for a scribe. Days is how many of the job's days they worked.</p>
     <table class="rows" id="crew"><thead><tr><th>Name</th><th>Weight</th><th>Days</th><th class="num">Pay</th><th></th></tr></thead><tbody>${rowsHtml(job.crew, crewCols)}</tbody></table>
@@ -198,6 +211,13 @@ async function viewJob(id) {
   </div>
 
   <div class="card"><h2>Results</h2><div id="results"></div></div>
+
+  ${id ? `<div class="card"><h2>Change history</h2>
+    <p class="muted">Last saved ${esc(job.updated_at)} UTC${job.updated_by ? ` by ${esc(job.updated_by)}` : ''}. Every save is recorded here.</p>
+    ${job.history.length ? `<table><thead><tr><th>When (UTC)</th><th>Who</th><th>What changed</th></tr></thead><tbody>
+    ${job.history.map((h) => `<tr><td style="white-space:nowrap">${esc(h.at)}</td><td>${esc(h.user)}</td><td>${h.changes.map((c) => `<b>${esc(c.field)}</b>: ${c.from ? `${esc(c.from)} → ` : ''}${esc(c.to)}`).join('<br>')}</td></tr>`).join('')}
+    </tbody></table>` : '<p class="muted">No changes yet.</p>'}
+  </div>` : ''}
 
   <div class="savebar">
     <button id="save">${id ? 'Save changes' : 'Create job'}</button>
@@ -229,7 +249,9 @@ async function viewJob(id) {
     document.querySelectorAll('[data-q]').forEach((el) => { const [a, b] = el.dataset.q.split('.'); qq[a][b] = n(el.value); });
     qq.addOns = readTable('addOns');
     qq.travel = readTable('travel');
-    return { ...fd, total_days: n(fd.total_days) || 1, quote: qq, crew: readTable('crew'), expenses: readTable('expenses') };
+    const plan = {};
+    document.querySelectorAll('[data-p]').forEach((el) => { plan[el.dataset.p] = 'pct' in el.dataset ? n(el.value) / 100 : n(el.value); });
+    return { ...fd, total_days: n(fd.total_days) || 1, quote: qq, plan, crew: readTable('crew'), expenses: readTable('expenses') };
   }
   function redrawTable(key) {
     document.querySelector(`#${key} tbody`).innerHTML = rowsHtml(lists[key], colsFor[key]);
@@ -239,6 +261,18 @@ async function viewJob(id) {
     const qq = quote(d.quote);
     const crew = d.crew.filter((c) => c.name.trim());
     const out = document.getElementById('results');
+    const st = minCrew({ ...d.plan, setups: d.quote.locations.count });
+    const crewCount = crew.length;
+    const hrs = (x) => `${Math.round(x * 10) / 10} h of work`;
+    document.getElementById('staffing').innerHTML = !d.quote.locations.count
+      ? '<p class="muted">Enter the number of setups to see the minimum crew.</p>'
+      : st.crew == null
+        ? `<p class="muted">Tear down is ${hrs(st.teardown.workHours)} and set up is ${hrs(st.setup.workHours)}. Enter both time windows to get the minimum crew.</p>`
+        : `<div class="kpis"><div class="kpi"><span class="muted">Minimum crew</span><b>${st.crew}</b></div>
+           <div class="kpi"><span class="muted">Tear down</span><b>${st.teardown.crew} people</b><span class="muted">${hrs(st.teardown.workHours)}</span></div>
+           <div class="kpi"><span class="muted">Set up</span><b>${st.setup.crew} people</b><span class="muted">${hrs(st.setup.workHours)}</span></div></div>
+           ${crewCount && crewCount < st.crew ? `<p class="err">Crew list has ${crewCount}; this plan needs at least ${st.crew}.</p>` : ''}
+           ${d.quote.perDiem.people && d.quote.perDiem.people < st.crew ? `<p class="err">Per diem is priced for ${d.quote.perDiem.people} people; the plan needs ${st.crew}.</p>` : ''}`;
     let p = null;
     let perr = '';
     try { p = payout(qq.total, crew, d.expenses, { totalDays: d.total_days }); } catch (e) { perr = e.message; }

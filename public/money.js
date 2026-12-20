@@ -16,7 +16,7 @@ const round2 = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
 export function quote(job) {
   const lines = [];
   const loc = job.locations ?? { count: 0, rate: 0 };
-  lines.push({ type: 'locations', label: 'Locations', qty: loc.count, unit: loc.rate, amount: loc.count * loc.rate });
+  lines.push({ type: 'locations', label: 'Setups (tear down + set up)', qty: loc.count, unit: loc.rate, amount: loc.count * loc.rate });
   for (const a of job.addOns ?? []) {
     lines.push({ type: 'addon', label: a.name, qty: a.count, unit: a.unitPrice, amount: a.count * a.unitPrice });
   }
@@ -70,4 +70,32 @@ export function payout(clientTotal, crew, expenses = [], { totalDays } = {}) {
     expenseTotal,
     netProfit: round2(companyGross + rounding - expenseTotal),
   };
+}
+
+/**
+ * Minimum crew to finish the work in the time available.
+ * plan = {
+ *   setups,            // number of workstations (each is one tear down + one set up)
+ *   teardownMinutes,   // minutes for one tech to tear down one workstation
+ *   setupMinutes,      // minutes for one tech to set up one workstation
+ *   teardownHours,     // hours available for tear down (the window, e.g. Friday 5 PM to 9 PM = 4)
+ *   setupHours,        // hours available for set up
+ *   efficiency,        // share of the window spent working, 0-1 (walking, breaks, issues). Default 0.85
+ * }
+ * Each phase needs ceil(work minutes / usable minutes per person). Crew = the larger phase.
+ */
+export function minCrew(plan = {}) {
+  const setups = Number(plan.setups) || 0;
+  const eff = plan.efficiency > 0 && plan.efficiency <= 1 ? Number(plan.efficiency) : 0.85;
+  const phase = (minutesEach, hours) => {
+    const work = setups * (Number(minutesEach) || 0);
+    const usable = (Number(hours) || 0) * 60 * eff;
+    if (!work) return { workHours: 0, crew: 0 };
+    if (!usable) return { workHours: work / 60, crew: null };
+    return { workHours: work / 60, crew: Math.ceil(work / usable - 1e-9) };
+  };
+  const teardown = phase(plan.teardownMinutes, plan.teardownHours);
+  const setup = phase(plan.setupMinutes, plan.setupHours);
+  const crew = teardown.crew == null || setup.crew == null ? null : Math.max(teardown.crew, setup.crew);
+  return { efficiency: eff, teardown, setup, crew };
 }

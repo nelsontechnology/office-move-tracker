@@ -1,6 +1,6 @@
 // Office move tracker: Cloudflare Worker entry.
 // Serves the single-page app and a JSON API backed by D1.
-import { quote, payout } from '../public/money.js';
+import { quote, payout, minCrew } from '../public/money.js';
 import APP_HTML from '../public/index.html';
 import APP_JS from '../public/app.js.txt';
 import MONEY_JS from '../public/money.js.txt';
@@ -89,13 +89,60 @@ function cleanQuote(q = {}) {
   };
 }
 
+function cleanPlan(p = {}) {
+  return {
+    teardownMinutes: num(p.teardownMinutes, 15),
+    setupMinutes: num(p.setupMinutes, 25),
+    teardownHours: num(p.teardownHours),
+    setupHours: num(p.setupHours),
+    efficiency: Math.min(1, Math.max(0.1, num(p.efficiency, 0.85))),
+  };
+}
+
+// Human-readable list of what changed between two saved versions of a job.
+const FIELD_LABELS = {
+  name: 'Job name', client_name: 'Client', contract_type: 'Contract type', site_from: 'From', site_to: 'To',
+  start_date: 'Start date', total_days: 'Total days', status: 'Status', notes: 'Notes',
+  'quote.locations.count': 'Setups', 'quote.locations.rate': 'Rate per setup',
+  'quote.lodging.rooms': 'Hotel rooms', 'quote.lodging.nights': 'Nights', 'quote.lodging.rate': 'Room rate',
+  'quote.perDiem.people': 'Per diem people', 'quote.perDiem.days': 'Per diem days', 'quote.perDiem.rate': 'Per diem rate',
+  'plan.teardownMinutes': 'Tear down minutes each', 'plan.setupMinutes': 'Set up minutes each',
+  'plan.teardownHours': 'Tear down window (h)', 'plan.setupHours': 'Set up window (h)', 'plan.efficiency': 'Efficiency',
+};
+const listText = (items, fmt) => items.map(fmt).join('; ') || 'none';
+function diffJobs(before, after) {
+  const out = [];
+  const get = (o, path) => path.split('.').reduce((v, k) => (v == null ? v : v[k]), o);
+  for (const [path, label] of Object.entries(FIELD_LABELS)) {
+    const a = get(before, path) ?? '';
+    const b = get(after, path) ?? '';
+    if (String(a) !== String(b)) out.push({ field: label, from: path === 'notes' ? '(edited)' : String(a), to: path === 'notes' ? '' : String(b) });
+  }
+  const lists = [
+    ['Add-ons', (x) => x.quote.addOns, (a) => `${a.name} ${a.count} x ${a.unitPrice}`],
+    ['Travel', (x) => x.quote.travel, (t) => `${t.name} ${t.amount}`],
+    ['Crew', (x) => x.crew, (c) => `${c.name} (${c.weight}, ${c.days}d)`],
+    ['Expenses', (x) => x.expenses, (e) => `${e.category} ${e.description} ${e.amount}`],
+  ];
+  for (const [label, pick, fmt] of lists) {
+    const a = listText(pick(before), fmt);
+    const b = listText(pick(after), fmt);
+    if (a !== b) out.push({ field: label, from: a, to: b });
+  }
+  return out;
+}
+
 async function loadJob(env, id) {
   const job = await env.DB.prepare('SELECT * FROM jobs WHERE id = ?').bind(id).first();
   if (!job) return null;
   const crew = (await env.DB.prepare('SELECT id, name, weight, days FROM crew WHERE job_id = ? ORDER BY id').bind(id).all()).results;
   const expenses = (await env.DB.prepare('SELECT id, category, description, amount FROM expenses WHERE job_id = ? ORDER BY id').bind(id).all()).results;
   const q = JSON.parse(job.quote_json || '{}');
+  const plan = cleanPlan(JSON.parse(job.plan_json || '{}'));
   delete job.quote_json;
+  delete job.plan_json;
+  const history = (await env.DB.prepare('SELECT user_name, changed_at, changes_json FROM job_changes WHERE job_id = ? ORDER BY id DESC LIMIT 100').bind(id).all()).results
+    .map((h) => ({ user: h.user_name, at: h.changed_at, changes: JSON.parse(h.changes_json) }));
   const qq = quote(cleanQuote(q));
   let pay = null;
   let payError = null;
@@ -104,10 +151,11 @@ async function loadJob(env, id) {
   } catch (e) {
     payError = e.message;
   }
-  return { ...job, quote: cleanQuote(q), crew, expenses, results: { quote: qq, payout: pay, payError } };
+  const staffing = minCrew({ ...plan, setups: cleanQuote(q).locations.count });
+  return { ...job, quote: cleanQuote(q), plan, crew, expenses, history, results: { quote: qq, payout: pay, payError, staffing } };
 }
 
-async function saveJob(env, id, body) {
+async function saveJob(env, id, body, user) {
   const fields = {
     name: String(body.name || '').trim() || 'Untitled job',
     client_name: String(body.client_name || ''),
@@ -119,6 +167,8 @@ async function saveJob(env, id, body) {
     status: ['quote', 'scheduled', 'active', 'done', 'cancelled'].includes(body.status) ? body.status : 'quote',
     quote_json: JSON.stringify(cleanQuote(body.quote)),
     notes: String(body.notes || ''),
+    plan_json: JSON.stringify(cleanPlan(body.plan)),
+    updated_by: user.name,
   };
   const crew = (body.crew || []).filter((c) => c && String(c.name || '').trim());
   for (const c of crew) {
@@ -130,15 +180,26 @@ async function saveJob(env, id, body) {
   const expenses = (body.expenses || []).filter((e) => e && (e.category || e.description) && num(e.amount) !== 0);
 
   const stmts = [];
+  const normalized = {
+    ...fields, quote: JSON.parse(fields.quote_json), plan: JSON.parse(fields.plan_json),
+    crew: crew.map((c) => ({ name: String(c.name).trim(), weight: num(c.weight, 1), days: num(c.days, 0) })),
+    expenses: expenses.map((e) => ({ category: String(e.category || 'other'), description: String(e.description || ''), amount: num(e.amount) })),
+  };
   if (id) {
+    const before = await loadJob(env, id);
+    const changes = diffJobs(before, normalized);
+    if (changes.length) {
+      stmts.push(env.DB.prepare('INSERT INTO job_changes (job_id, user_name, changes_json) VALUES (?,?,?)').bind(id, user.name, JSON.stringify(changes)));
+    }
     stmts.push(env.DB.prepare(
-      `UPDATE jobs SET name=?, client_name=?, contract_type=?, site_from=?, site_to=?, start_date=?, total_days=?, status=?, quote_json=?, notes=?, updated_at=datetime('now') WHERE id=?`
+      `UPDATE jobs SET name=?, client_name=?, contract_type=?, site_from=?, site_to=?, start_date=?, total_days=?, status=?, quote_json=?, notes=?, plan_json=?, updated_by=?, updated_at=datetime('now') WHERE id=?`
     ).bind(...Object.values(fields), id));
   } else {
     const r = await env.DB.prepare(
-      `INSERT INTO jobs (name, client_name, contract_type, site_from, site_to, start_date, total_days, status, quote_json, notes) VALUES (?,?,?,?,?,?,?,?,?,?)`
+      `INSERT INTO jobs (name, client_name, contract_type, site_from, site_to, start_date, total_days, status, quote_json, notes, plan_json, updated_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`
     ).bind(...Object.values(fields)).run();
     id = r.meta.last_row_id;
+    stmts.push(env.DB.prepare('INSERT INTO job_changes (job_id, user_name, changes_json) VALUES (?,?,?)').bind(id, user.name, JSON.stringify([{ field: 'Job', from: '', to: 'created' }])));
   }
   stmts.push(env.DB.prepare('DELETE FROM crew WHERE job_id = ?').bind(id));
   stmts.push(env.DB.prepare('DELETE FROM expenses WHERE job_id = ?').bind(id));
@@ -214,7 +275,7 @@ async function api(req, env, url) {
   }
   if (path === '/api/jobs' && method === 'POST') {
     try {
-      return json(await loadJob(env, await saveJob(env, null, body)));
+      return json(await loadJob(env, await saveJob(env, null, body, user)));
     } catch (e) {
       return err(400, e.message);
     }
@@ -229,7 +290,7 @@ async function api(req, env, url) {
     if (method === 'PUT') {
       if (!(await env.DB.prepare('SELECT id FROM jobs WHERE id = ?').bind(id).first())) return err(404, 'Job not found');
       try {
-        await saveJob(env, id, body);
+        await saveJob(env, id, body, user);
         return json(await loadJob(env, id));
       } catch (e) {
         return err(400, e.message);
@@ -239,6 +300,7 @@ async function api(req, env, url) {
       await env.DB.batch([
         env.DB.prepare('DELETE FROM crew WHERE job_id = ?').bind(id),
         env.DB.prepare('DELETE FROM expenses WHERE job_id = ?').bind(id),
+        env.DB.prepare('DELETE FROM job_changes WHERE job_id = ?').bind(id),
         env.DB.prepare('DELETE FROM jobs WHERE id = ?').bind(id),
       ]);
       return json({ ok: true });
